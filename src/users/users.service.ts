@@ -26,7 +26,7 @@ export class UsersService {
     private readonly imageProducer: ImageProducer,
     private readonly configService: ConfigService,
     @Inject('CACHE_MANAGER') private readonly cacheManager: Cache,
-  ) {}
+  ) { }
 
   /*conditionally adding the user based on their roles*/
   async enrollUser(
@@ -34,6 +34,15 @@ export class UsersService {
     file: Express.Multer.File,
     email: string,
   ) {
+    // Normalize courses field - FormData may send single string instead of array
+    if (payload.courses) {
+      if (typeof payload.courses === 'string') {
+        payload.courses = [payload.courses];
+      } else if (!Array.isArray(payload.courses)) {
+        payload.courses = [String(payload.courses)];
+      }
+    }
+
     //auth check for the admin
     const user = await this.helpers.getUser(email);
 
@@ -1023,8 +1032,19 @@ export class UsersService {
     const user = await this.prisma.user.findUnique({
       where: { email },
       include: {
-        student: true,
-        lecturer: true,
+        student: {
+          include: {
+            _count: { select: { enrollments: true } },
+            enrollments: {
+              include: { course: true },
+            },
+          },
+        },
+        lecturer: {
+          include: {
+            _count: { select: { courses: true } },
+          },
+        },
         staff: true,
       },
     });
@@ -1042,8 +1062,19 @@ export class UsersService {
     const user = await this.prisma.user.findUnique({
       where: { id },
       include: {
-        student: true,
-        lecturer: true,
+        student: {
+          include: {
+            _count: { select: { enrollments: true } },
+            enrollments: {
+              include: { course: true },
+            },
+          },
+        },
+        lecturer: {
+          include: {
+            _count: { select: { courses: true } },
+          },
+        },
         staff: true,
       },
     });

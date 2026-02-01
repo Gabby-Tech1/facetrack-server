@@ -196,7 +196,10 @@ export class UsersController {
   )
   async getUserById(@Req() req: Request) {
     const id = (req.user as any)?.id;
+    console.log('GET /by-id - req.user:', req.user);
+    console.log('GET /by-id - extracted id:', id);
     const response = await this.users.getUserById(id);
+    console.log('GET /by-id - returning user:', response.user?.email, response.user?.role);
     return response;
   }
 }

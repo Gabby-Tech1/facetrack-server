@@ -44,7 +44,8 @@ export class ImageConsumer extends WorkerHost {
         },
         data: {
           faceEmbedding: '',
-          embeddingStatus: ImageStatus.UPLOADED,
+          imageStatus: ImageStatus.COMPLETED,
+          embeddingStatus: ImageStatus.COMPLETED,
         },
       });
 

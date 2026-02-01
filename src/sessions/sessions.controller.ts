@@ -56,6 +56,14 @@ export class SessionsController {
     return response;
   }
 
+  @Get('available-sessions')
+  @UseGuards(JwtAuthGuard)
+  async getAvailableSessions(@Req() req: Request) {
+    const email = (req.user as any)?.email;
+    const response = await this.sessions.getAvailableSessions(email);
+    return response;
+  }
+
   @Get('creator-sessions')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN, Role.SYSTEM_ADMIN, Role.LECTURER, Role.REP)

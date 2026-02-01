@@ -16,6 +16,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   validate(payload: any) {
+    console.log('[JwtStrategy] Token payload:', payload);
     return { id: payload.id, email: payload.email, role: payload.role };
   }
 }

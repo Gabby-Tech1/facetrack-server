@@ -14,6 +14,7 @@ import {
   Role,
   SessionMode,
   SessionStatus,
+  AttendanceStatus,
 } from '../../generated/prisma/enums';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
@@ -26,7 +27,33 @@ export class SessionsService {
     private readonly prisma: PrismaService,
     private readonly helpers: HelpersService,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
-  ) {}
+  ) { }
+
+  private async canManageSession(user: any, session: any): Promise<boolean> {
+    if (user.role === Role.ADMIN || user.role === Role.SYSTEM_ADMIN) {
+      return true;
+    }
+    if (session.createdBy.id === user.id) {
+      return true;
+    }
+    if (user.role === Role.REP && session.courseId) {
+      const student = await this.prisma.student.findUnique({
+        where: { userId: user.id },
+      });
+      if (student) {
+        const rep = await this.prisma.courseRep.findUnique({
+          where: {
+            studentId_courseId: {
+              studentId: student.id,
+              courseId: session.courseId,
+            },
+          },
+        });
+        if (rep) return true;
+      }
+    }
+    return false;
+  }
 
   async createSession(payload: Partial<SessionsDto>, email: string) {
     const user = await this.helpers.getUser(email);
@@ -37,8 +64,8 @@ export class SessionsService {
       );
     }
 
-    if (user.role === Role.REP && !payload.lecturerId) {
-      throw new BadRequestException('Please select a lecturer for the session');
+    if (user.role === Role.REP && (!payload.lecturerId || !payload.courseId)) {
+      throw new BadRequestException('Please select a lecturer and course for the session');
     }
 
     if (user.role === Role.LECTURER && !payload.courseId) {
@@ -136,7 +163,7 @@ export class SessionsService {
       const isAuthorized = await this.prisma.courseLecturer.findFirst({
         where: {
           lecturerId: lecturer.id ?? payload.lecturerId,
-          courseId: { in: rep.courseReps.map((r) => r.courseId) },
+          courseId: payload.courseId, // Must match the requested course
         },
         include: {
           lecturer: {
@@ -147,6 +174,12 @@ export class SessionsService {
           },
         },
       });
+
+      // Verify Rep is assigned to THIS course
+      const isRepForCourse = rep.courseReps.some(r => r.courseId === payload.courseId);
+      if (!isRepForCourse) {
+        throw new ForbiddenException('You are not a representative for this course');
+      }
 
       //check if session start time and end time does not exceed credit hours
       if (isAuthorized) {
@@ -180,6 +213,9 @@ export class SessionsService {
             lecturer: {
               connect: { id: lecturer.id },
             },
+            course: {
+              connect: { id: payload.courseId },
+            },
             startTime: sessionStartTime,
             endTime: sessionEndTime,
             lateThreshold: uniqueRep?.thresholds?.lateThreshold,
@@ -194,6 +230,13 @@ export class SessionsService {
           session,
         };
       });
+
+      // Invalidate user's session cache after creating new session (REP)
+      try {
+        await this.cacheManager.del(`sessions:user:${user.id}`);
+      } catch (error) {
+        this.logger.warn('Failed to invalidate session cache after creation', error.message);
+      }
 
       return { success: true, data: transaction.session };
     } else if (user.role === Role.LECTURER) {
@@ -277,6 +320,13 @@ export class SessionsService {
         Priority.MEDIUM,
       );
 
+      // Invalidate user's session cache after creating new session
+      try {
+        await this.cacheManager.del(`sessions:user:${user.id}`);
+      } catch (error) {
+        this.logger.warn('Failed to invalidate session cache after creation', error.message);
+      }
+
       return { success: true, data: transaction.session };
     } else {
       throw new ForbiddenException('Access forbidden for this action');
@@ -299,7 +349,7 @@ export class SessionsService {
       throw new NotFoundException('Session not found');
     }
 
-    if (session.createdBy.id !== user.id) {
+    if (!(await this.canManageSession(user, session))) {
       throw new ForbiddenException(
         'You are not authorized to close this session',
       );
@@ -309,9 +359,52 @@ export class SessionsService {
       throw new BadRequestException('Session is already closed');
     }
 
-    const updatedSession = await this.prisma.session.update({
-      where: { id: sessionId },
-      data: { status: SessionStatus.CLOSED },
+    const updatedSession = await this.prisma.$transaction(async (tx) => {
+      // 1. Update session status
+      const sessionUpdate = await tx.session.update({
+        where: { id: sessionId },
+        data: { status: SessionStatus.CLOSED },
+      });
+
+      // 2. Automatically mark absent enrolled students
+      if (session.courseId) {
+        // Get all students enrolled in the course
+        const enrolledStudents = await tx.courseEnrollment.findMany({
+          where: { courseId: session.courseId },
+          include: { student: { select: { userId: true } } },
+        });
+
+        const enrolledUserIds = enrolledStudents.map(
+          (s) => s.student.userId,
+        );
+
+        // Get existing attendances
+        const existingAttendances = await tx.attendance.findMany({
+          where: { sessionId: session.id },
+          select: { userId: true },
+        });
+
+        const attendeeUserIds = new Set(
+          existingAttendances.map((a) => a.userId),
+        );
+
+        // Mark missing as ABSENT
+        const absentUserIds = enrolledUserIds.filter(
+          (userId) => !attendeeUserIds.has(userId),
+        );
+
+        if (absentUserIds.length > 0) {
+          await tx.attendance.createMany({
+            data: absentUserIds.map((userId) => ({
+              sessionId: session.id,
+              userId: userId,
+              status: AttendanceStatus.ABSENT,
+            })),
+          });
+        }
+      }
+
+      return sessionUpdate;
     });
 
     if (!user.email) {
@@ -402,6 +495,119 @@ export class SessionsService {
     return { success: true, data: sessions };
   }
 
+  /**
+   * Get available OPEN sessions for attendance
+   * For students: returns sessions of enrolled courses
+   * For lecturers: returns sessions they created or are assigned to
+   * For staff: returns all open sessions
+   */
+  async getAvailableSessions(email: string) {
+    const user = await this.helpers.getUser(email);
+
+    let sessions;
+
+    if (user.role === Role.STUDENT || user.role === Role.REP) {
+      // Get sessions for courses the student is enrolled in
+      const student = await this.prisma.student.findUnique({
+        where: { userId: user.id },
+        include: {
+          enrollments: {
+            select: { courseId: true },
+          },
+        },
+      });
+
+      this.logger.log(`[getAvailableSessions] User: ${user.email}, Role: ${user.role}`);
+      this.logger.log(`[getAvailableSessions] Student record found: ${!!student}, ID: ${student?.id}`);
+
+      const courseIds = student?.enrollments.map((e) => e.courseId) || [];
+      this.logger.log(`[getAvailableSessions] Enrolled course IDs: ${courseIds.join(', ')}`);
+
+      sessions = await this.prisma.session.findMany({
+        where: {
+          status: SessionStatus.OPEN,
+          courseId: { in: courseIds },
+        },
+        include: {
+          course: {
+            include: {
+              reps: {
+                include: {
+                  student: {
+                    select: {
+                      userId: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          createdBy: true,
+          lecturer: true,
+        },
+        orderBy: { startTime: 'asc' },
+      });
+    } else if (user.role === Role.LECTURER) {
+      // Get sessions created by this lecturer or assigned to them
+      const lecturer = await this.prisma.lecturer.findUnique({
+        where: { userId: user.id },
+      });
+
+      sessions = await this.prisma.session.findMany({
+        where: {
+          status: SessionStatus.OPEN,
+          OR: [
+            { createdBy: { id: user.id } },
+            { lecturerId: lecturer?.id },
+          ],
+        },
+        include: {
+          course: {
+            include: {
+              reps: {
+                include: {
+                  student: {
+                    select: {
+                      userId: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          createdBy: true,
+          lecturer: true,
+        },
+        orderBy: { startTime: 'asc' },
+      });
+    } else {
+      // Staff/Admin - get all open sessions
+      sessions = await this.prisma.session.findMany({
+        where: { status: SessionStatus.OPEN },
+        include: {
+          course: {
+            include: {
+              reps: {
+                include: {
+                  student: {
+                    select: {
+                      userId: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          createdBy: true,
+          lecturer: true,
+        },
+        orderBy: { startTime: 'asc' },
+      });
+    }
+
+    return { sessions };
+  }
+
   async getSessionCreatorSessions(email: string) {
     const user = await this.helpers.getUser(email);
 
@@ -428,9 +634,42 @@ export class SessionsService {
     }
 
     if (!sessions) {
+      let whereClause: any = { createdBy: { id: user.id } };
+
+      if (user.role === Role.REP) {
+        const student = await this.prisma.student.findUnique({
+          where: { userId: user.id },
+        });
+        const repCourses = await this.prisma.courseRep.findMany({
+          where: { studentId: student?.id },
+          select: { courseId: true },
+        });
+        const courseIds = repCourses.map((rc) => rc.courseId);
+
+        whereClause = {
+          OR: [{ createdBy: { id: user.id } }, { courseId: { in: courseIds } }],
+        };
+      }
+
       sessions = await this.prisma.session.findMany({
-        where: {
-          createdBy: { id: user.id },
+        where: whereClause,
+        include: {
+          course: {
+            include: {
+              reps: {
+                include: {
+                  student: {
+                    select: {
+                      userId: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          createdBy: true,
+          lecturer: true,
+          attendances: true,
         },
         orderBy: {
           createdAt: 'desc',
@@ -486,9 +725,9 @@ export class SessionsService {
       throw new NotFoundException('Session not found');
     }
 
-    // Verify user is the creator
+    // Verify user can manage session
     const user = await this.helpers.getUser(email);
-    if (session.createdBy.id !== user.id) {
+    if (!(await this.canManageSession(user, session))) {
       throw new ForbiddenException(
         'You are not authorized to update this session',
       );
@@ -562,9 +801,7 @@ export class SessionsService {
       throw new NotFoundException('Session not found');
     }
 
-    const creatorId = session.createdBy.id;
-
-    if (creatorId !== user.id) {
+    if (!(await this.canManageSession(user, session))) {
       throw new ForbiddenException(
         'You are not authorized to toggle this session mode',
       );

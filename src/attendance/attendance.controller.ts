@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Post,
   Query,
   Req,
   UploadedFile,
@@ -19,7 +20,7 @@ import { Role } from '../../generated/prisma/enums';
 export class AttendanceController {
   constructor(private readonly attendance: AttendanceService) {}
 
-  @Get('/mark')
+  @Post('/mark')
   @UseInterceptors(FileInterceptor('face'))
   async markAttendance(
     @Query('source') source: string,

@@ -21,7 +21,7 @@ export class AttendanceService {
     private readonly prisma: PrismaService,
     private readonly helper: HelpersService,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
-  ) {}
+  ) { }
 
   async markAttendance(
     sessionId: string,
@@ -306,6 +306,7 @@ export class AttendanceService {
     const attendance = await this.prisma.attendance.findMany({
       where: { userId: user.id },
       include: {
+        user: { select: { id: true, email: true, name: true } },
         session: {
           include: {
             course: true,

@@ -18,7 +18,7 @@ import { Role } from '../../generated/prisma/enums';
 
 @Controller('courses')
 export class CoursesController {
-  constructor(private readonly courses: CoursesService) {}
+  constructor(private readonly courses: CoursesService) { }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN, Role.SYSTEM_ADMIN)
@@ -29,9 +29,9 @@ export class CoursesController {
     return response;
   }
 
-  @Patch('/update')
-  @Roles(Role.ADMIN, Role.SYSTEM_ADMIN)
   @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.SYSTEM_ADMIN)
+  @Patch('/update')
   async updateCourse(
     @Body() payload: Partial<CoursesDto>,
     @Query('courseId') courseId: string,
@@ -43,7 +43,7 @@ export class CoursesController {
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN, Role.SYSTEM_ADMIN, Role.LECTURER, Role.STUDENT)
+  @Roles(Role.ADMIN, Role.SYSTEM_ADMIN, Role.LECTURER, Role.STUDENT, Role.REP)
   @Get('/all')
   async getCourses(@Req() req: Request) {
     const email = (req.user as any)?.email;
@@ -74,6 +74,19 @@ export class CoursesController {
       courseId,
       studentId,
     );
+    return response;
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Post('/assign-rep')
+  @Roles(Role.ADMIN, Role.SYSTEM_ADMIN, Role.LECTURER)
+  async assignRep(
+    @Body('courseId') courseId: string,
+    @Body('studentId') studentId: string,
+    @Req() req: Request,
+  ) {
+    const email = (req.user as any)?.email;
+    const response = await this.courses.assignRep(courseId, studentId, email);
     return response;
   }
 }

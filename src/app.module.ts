@@ -69,7 +69,7 @@ import { ScheduleModule } from '@nestjs/schedule';
       throttlers: [
         {
           ttl: 60000,
-          limit: 5,
+          limit: 100,
         },
       ],
     }),
@@ -120,14 +120,11 @@ import { ScheduleModule } from '@nestjs/schedule';
     AttendanceController,
     NotificationsController,
     SessionsController,
-    CoursesController,
     UsersController,
     AuthController,
-    AppController,
   ],
   providers: [
     NotificationsService,
-    CoursesService,
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,

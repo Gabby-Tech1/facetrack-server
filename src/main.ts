@@ -14,7 +14,7 @@ async function bootstrap() {
   app.enableCors({
     origin: ['http://localhost:5173', 'https://comas.edu.gh'],
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
     exposedHeaders: ['set-cookie'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   });
